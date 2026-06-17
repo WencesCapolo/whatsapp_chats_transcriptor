@@ -20,12 +20,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Lock
+
+
+def load_env(path: Path = Path(".env")) -> None:
+    """Minimal .env loader (no dependency). Sets os.environ for KEY=VALUE lines.
+
+    Also accepts OPENAI_SECRET_KEY as an alias for OPENAI_API_KEY, which is what
+    the OpenAI SDK actually reads.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and value:
+            os.environ.setdefault(key, value)
+    if "OPENAI_API_KEY" not in os.environ and os.environ.get("OPENAI_SECRET_KEY"):
+        os.environ["OPENAI_API_KEY"] = os.environ["OPENAI_SECRET_KEY"]
 
 # Matches the audio attachment lines, capturing the .opus filename.
 ATTACH_RE = re.compile(r"<adjunto:\s*([^>]*-AUDIO-[^>]*\.opus)>")
@@ -63,13 +84,15 @@ def transcribe_one(client, audio_path: Path, model: str, max_retries: int = 5) -
     delay = 2.0
     for attempt in range(1, max_retries + 1):
         try:
-            with audio_path.open("rb") as fh:
-                resp = client.audio.transcriptions.create(
-                    model=model,
-                    file=fh,
-                    language="es",
-                    prompt=CONTEXT_PROMPT,
-                )
+            # WhatsApp .opus is an Ogg/Opus container. The API rejects the
+            # "opus" extension but accepts the same bytes labeled as ogg.
+            data = audio_path.read_bytes()
+            resp = client.audio.transcriptions.create(
+                model=model,
+                file=(audio_path.stem + ".ogg", data, "audio/ogg"),
+                language="es",
+                prompt=CONTEXT_PROMPT,
+            )
             return (resp.text or "").strip()
         except Exception as exc:  # noqa: BLE001 - retry on any transient API error
             status = getattr(exc, "status_code", None)
@@ -93,6 +116,8 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=6, help="concurrent API requests")
     ap.add_argument("--dry-run", action="store_true", help="report counts/cost estimate, no API calls")
     args = ap.parse_args()
+
+    load_env()
 
     folder = Path(args.folder)
     chat_path = folder / "_chat.txt"
