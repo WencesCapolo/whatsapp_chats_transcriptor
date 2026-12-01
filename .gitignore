@@ -1,5 +1,8 @@
 # WhatsApp export folder(s) — never commit private chat data
 WhatsApp Chat*/
+Chat de WhatsApp*
+*_transcribed.txt
+*.zip
 *_chat.txt
 *_chat_transcribed.txt
 
@@ -29,5 +32,6 @@ venv/
 env/
 .python-version
 
-# Virtual environment
-transcribe.log
+# Run logs
+transcribe*.log
+*.log

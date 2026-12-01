@@ -48,8 +48,26 @@ def load_env(path: Path = Path(".env")) -> None:
     if "OPENAI_API_KEY" not in os.environ and os.environ.get("OPENAI_SECRET_KEY"):
         os.environ["OPENAI_API_KEY"] = os.environ["OPENAI_SECRET_KEY"]
 
-# Matches the audio attachment lines, capturing the .opus filename.
-ATTACH_RE = re.compile(r"<adjunto:\s*([^>]*-AUDIO-[^>]*\.opus)>")
+# Audio attachment lines, capturing the .opus filename. Group 1 is always the name.
+#   iOS:     <adjunto: 00000040-AUDIO-2016-04-20-07-30-48.opus>
+#   Android: PTT-20230704-WA0009.opus (archivo adjunto)
+ATTACH_RE = re.compile(
+    r"<adjunto:\s*([^>]*-AUDIO-[^>]*\.opus)>"
+    r"|(?<![\w-])((?:PTT|AUD)-[\w-]+\.opus) \(archivo adjunto\)"
+)
+
+
+def attachment_name(match: re.Match) -> str:
+    return match.group(1) or match.group(2)
+
+
+def find_chat_file(folder: Path) -> Path | None:
+    """iOS exports use _chat.txt; Android names it after the chat."""
+    ios = folder / "_chat.txt"
+    if ios.exists():
+        return ios
+    candidates = [p for p in folder.glob("*.txt") if not p.stem.endswith("_transcribed")]
+    return candidates[0] if len(candidates) == 1 else None
 
 FAIL_MARKER = "(transcripcion no disponible)"
 
@@ -79,7 +97,7 @@ def save_cache(path: Path, cache: dict) -> None:
     tmp.replace(path)
 
 
-def transcribe_one(client, audio_path: Path, model: str, max_retries: int = 5) -> str:
+def transcribe_one(client, audio_path: Path, model: str, prompt: str, max_retries: int = 5) -> str:
     """Return transcription text, or raise on unrecoverable failure."""
     delay = 2.0
     for attempt in range(1, max_retries + 1):
@@ -91,7 +109,7 @@ def transcribe_one(client, audio_path: Path, model: str, max_retries: int = 5) -
                 model=model,
                 file=(audio_path.stem + ".ogg", data, "audio/ogg"),
                 language="es",
-                prompt=CONTEXT_PROMPT,
+                prompt=prompt,
             )
             return (resp.text or "").strip()
         except Exception as exc:  # noqa: BLE001 - retry on any transient API error
@@ -113,6 +131,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", help="WhatsApp export folder containing _chat.txt and .opus files")
     ap.add_argument("--model", default="gpt-4o-transcribe")
+    ap.add_argument("--prompt", default=CONTEXT_PROMPT,
+                    help="context prompt seeding speaker names and vocabulary")
     ap.add_argument("--workers", type=int, default=6, help="concurrent API requests")
     ap.add_argument("--dry-run", action="store_true", help="report counts/cost estimate, no API calls")
     args = ap.parse_args()
@@ -120,19 +140,19 @@ def main() -> int:
     load_env()
 
     folder = Path(args.folder)
-    chat_path = folder / "_chat.txt"
-    if not chat_path.exists():
-        print(f"error: {chat_path} not found", file=sys.stderr)
+    chat_path = find_chat_file(folder)
+    if chat_path is None:
+        print(f"error: no _chat.txt (or single .txt export) in {folder}", file=sys.stderr)
         return 1
 
-    out_path = folder / "_chat_transcribed.txt"
+    out_path = chat_path.with_name(chat_path.stem + "_transcribed.txt")
     cache_path = folder / "transcripts.json"
 
     # Read raw text, preserving line endings and invisible chars exactly.
     raw = chat_path.read_text(encoding="utf-8")
 
     # Collect referenced audio filenames in order of appearance.
-    referenced: list[str] = ATTACH_RE.findall(raw)
+    referenced: list[str] = [attachment_name(m) for m in ATTACH_RE.finditer(raw)]
     unique = list(dict.fromkeys(referenced))
     on_disk = {f for f in unique if (folder / f).exists()}
     missing = [f for f in unique if f not in on_disk]
@@ -169,7 +189,7 @@ def main() -> int:
         total = len(todo)
 
         def work(fname: str):
-            return fname, transcribe_one(client, folder / fname, args.model)
+            return fname, transcribe_one(client, folder / fname, args.model, args.prompt)
 
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures = {pool.submit(work, f): f for f in todo}
@@ -194,7 +214,7 @@ def main() -> int:
     # Rebuild the chat with transcriptions appended, line endings preserved.
     def replace(match: re.Match) -> str:
         whole = match.group(0)
-        fname = match.group(1)
+        fname = attachment_name(match)
         if fname not in on_disk:
             return f"{whole} {FAIL_MARKER}"
         text = cache.get(fname)

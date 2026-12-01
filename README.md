@@ -17,6 +17,13 @@ the text in place:
 
 The original `_chat.txt` is never modified — output goes to `_chat_transcribed.txt`.
 
+Android exports are supported too: the chat file is named after the chat
+(`Chat de WhatsApp con X.txt`) and audios appear as
+`PTT-20230704-WA0009.opus (archivo adjunto)`. The output is written next to it as
+`Chat de WhatsApp con X_transcribed.txt`.
+
+Use `--prompt` to seed speaker names and vocabulary for each chat.
+
 ## Features
 
 - **Resumable**: every transcription is cached to `transcripts.json`. Re-running
